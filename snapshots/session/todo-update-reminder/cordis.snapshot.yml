@@ -34,7 +34,7 @@
     reminder:
       enabled: true
       intervalSteps: 1
-      maxReminderChars: 702
+      maxReminderChars: 691
 
 - insert:
     - id: llm-replay

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-The todo group gives agents a session-level task list to plan with: add tasks, mark them in progress, and check them off, with the same writer-authored list recoverable across turns and reopened sessions. It is one product package (`tool-todo`) that provides the `todo_write` whole-list operation, its durable event, and opt-in stale-list update reminders; the list belongs to the agent session that created it. Interactive hosts show the current-turn standing plan, while the group itself ships no UI.
+The agent uses `todo_write` to plan work, mark active tasks, and check them off as they finish. Only the owning agent session can replace the list. `tool-todo` records each update in the session log and can remind the agent to review unfinished work. Interactive hosts display the current turn’s list. The recorded list remains available across turns and restarts.
 
 ## Table of Contents
 

@@ -14,9 +14,10 @@ import {
   unsupportedModel,
 } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { CheckpointRows, DecodedSessionLog } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
 import { Session } from '@deepseek-ai/dsh-session-store'
@@ -32,14 +33,16 @@ import {
   toolCallResponse,
 } from '../../../core/agent-loop/tests/mock-adapter.ts'
 
+const PROGRESS_GUIDANCE =
+  'Work through the list in order by default. Batch reads within a task. Use `todo_write` with the full '
+  + 'list as each task finishes, before starting the next. Mark at most one additional task `completed` '
+  + 'per call. For parallel tasks, mark each `in_progress` and report results as they arrive. '
+  + 'Keep later tasks `pending`.'
 const REMINDER_PREFIX = [
   '<system-reminder>',
-  'An open task list has remained unchanged while the work continued. Reconcile it with actual '
-    + 'progress before proceeding when the list is still useful. Invoke `todo_write` with `todos` set '
-    + 'to the entire replacement array: move finished work to `completed` as soon as it finishes, '
-    + 'mark work currently underway `in_progress`, and leave later work `pending`. Rebuild the array '
-    + 'when its items no longer match the task. If tracking adds no value, clear the recorded list '
-    + 'with `todos: []`. Keep this maintenance note out of the response to the user.',
+  'An open task list has remained unchanged. Check it against the current request. ' + PROGRESS_GUIDANCE
+    + ' If unchanged, keep working without rewriting. Revise obsolete tasks or clear the list '
+    + 'with `todos: []`. Do not mention this reminder.',
   '',
   'Current todo list:',
 ].join('\n')
@@ -54,12 +57,12 @@ const REMINDER_TEXT = reminderText(
 )
 const TRUNCATED_REMINDER_TEXT = reminderText(TRUNCATION_NOTICE)
 
-async function loopHarness(reminder?: ToolTodo.ReminderConfig): Promise<Context> {
+async function loopHarness(reminder?: ToolTodo.ReminderConfig, oneCompletionPerWrite = false): Promise<Context> {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(AgentLoop, {})
-  await ctx.plugin(ToolTodo, { allowParallelInProgress: true, ...reminder ? { reminder } : {} })
+  await ctx.plugin(ToolTodo, { allowParallelInProgress: true, oneCompletionPerWrite, ...reminder ? { reminder } : {} })
   ctx.tools.register(defineContentToolFixture({
     name: 'probe',
     description: 'Continue the test task.',
@@ -185,9 +188,11 @@ describe('Todo update reminder scheduling', () => {
   it('defaults reminder to disabled and rejects invalid reminder policy at the configuration boundary', () => {
     expect(ToolTodo.Config({ allowParallelInProgress: true })).toEqual({
       allowParallelInProgress: true,
+      oneCompletionPerWrite: false,
       reminder: {
         enabled: false,
         intervalSteps: 64,
+        intervalToolCalls: 0,
         maxReminderChars: 16 * 1024,
       },
     })
@@ -198,6 +203,12 @@ describe('Todo update reminder scheduling', () => {
       })).toThrow()
     }
     const minimum = TRUNCATED_REMINDER_TEXT.length
+    for (const intervalToolCalls of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => ToolTodo.Config({
+        allowParallelInProgress: true,
+        reminder: { enabled: true, intervalToolCalls },
+      })).toThrow()
+    }
     expect(ToolTodo.Config({
       allowParallelInProgress: true,
       reminder: { enabled: true, maxReminderChars: minimum },
@@ -216,6 +227,171 @@ describe('Todo update reminder scheduling', () => {
 
     expect(await propose(ctx, sessionAgent(session))).toEqual({ kind: 'enter', messages: [] })
     expect(checkpointRowsOf(ctx, session)).not.toHaveProperty('todoReminder')
+  })
+
+  it('checks progress between parallel read batches before the message interval is reached', async () => {
+    const ctx = await directHarness({ enabled: true, intervalSteps: 4, intervalToolCalls: 6 })
+    const session = await createUnpublishedSession(ctx, { id: SessionId('parallel-reads') })
+    const agent = sessionAgent(session)
+    const plan: ToolTodo.TodoItem[] = [
+      { content: 'Inspect', status: 'in_progress' },
+      { content: 'Report', status: 'pending' },
+    ]
+    session.append('todo/write', { todos: plan })
+    const batch = (step: number, name: string, size: number) => {
+      appendAssistant(session, step)
+      for (let i = 0; i < size; i++) {
+        const callId = brandString<ToolCallId>(`call-${String(step)}-${String(i)}`)
+        session.append('tool/call', { turn: 1, step, callId, name, arguments: '{}' })
+      }
+    }
+    batch(2, 'glob', 2)
+    expect(await propose(ctx, agent)).toMatchObject({ messages: [] })
+    batch(3, 'read', 7)
+    const decision = await propose(ctx, agent)
+    if (decision.kind !== 'enter') throw new Error('expected an entered step')
+    expect(decision.messages).toHaveLength(1)
+    expect(decision.messages[0]?.content).toEqual([{ type: 'text', text: reminderText(
+      '1. [in_progress] "Inspect"', '2. [pending] "Report"',
+    ) }])
+    session.append('user/message', decision.messages[0]!, { surfaceOp: 'append' })
+    expect(await propose(ctx, agent)).toMatchObject({ messages: [] })
+    batch(4, 'read', 13)
+    expect(await propose(ctx, agent)).toMatchObject({ messages: [{ source: { kind: 'todo-reminder' } }] })
+    session.append('todo/write', { todos: plan })
+    batch(5, 'read', 5)
+    expect(await propose(ctx, agent)).toMatchObject({ messages: [] })
+    batch(6, 'read', 1)
+    expect(await propose(ctx, agent)).toMatchObject({ messages: [{ source: { kind: 'todo-reminder' } }] })
+  })
+
+  it('rejects a jump from zero or one to five, then accepts individual completions', async () => {
+    const ctx = await loopHarness({ enabled: true, intervalSteps: 4, maxReminderChars: 2048 }, true)
+    const tasks = ['Structure', 'Startup', 'Requests', 'Tools', 'History']
+    const list = (done: number) => tasks.map((content, i) => {
+      if (i < done) return { content, status: 'completed' }
+      return { content, status: i === done ? 'in_progress' : 'pending' }
+    })
+    const write = (id: string, done: number) => toolCallResponse(id, 'todo_write', { todos: list(done) })
+    const adapter = new MockAdapter([
+      write('plan', 0),
+      ...Array.from({ length: 5 }, (_, i) => toolCallResponse(`inspect-${String(i)}`, 'probe', {})),
+      write('batch', 5),
+      write('structure', 1),
+      write('remaining-batch', 5),
+      write('startup', 2),
+      write('requests', 3),
+      write('tools', 4),
+      write('history', 5),
+      textResponse('Done.'),
+    ])
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const agent = await createTestAgent(ctx, SessionId('batch'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Analyze the five parts of this project.' }], source: { kind: 'user' },
+    }))
+    await waitForIdle(ctx, agent)
+
+    const events = agent.session.snapshotEvents()
+    const writes = events.filter(event => event.type === 'todo/write')
+    expect(writes.map(event => event.data.todos)).toEqual([0, 1, 2, 3, 4, 5].map(list))
+    const rejected = events.filter(event => event.type === 'tool/result' && event.data.message.isError)
+    expect(rejected).toHaveLength(2)
+    const feedback = 'Error: invalid arguments: List unchanged. Mark at most one additional task `completed` '
+      + 'per call. Resend the full list with one finished task checked off, then report any other completions individually.'
+    const requests = adapter.requests.map(requestText)
+    expect(requests[7]).toContain(feedback)
+    expect(requests[9]?.split(feedback)).toHaveLength(3)
+  })
+
+  it('keeps whole-list replacement available when reminders alone are enabled', async () => {
+    const ctx = await loopHarness({ enabled: true })
+    const plan = ['Review API', 'Review storage'].map(content => ({ content, status: 'in_progress' }))
+    const done = plan.map(item => ({ ...item, status: 'completed' }))
+    const adapter = new MockAdapter([
+      toolCallResponse('plan', 'todo_write', { todos: plan }),
+      toolCallResponse('both', 'todo_write', { todos: done }),
+      textResponse('Done.'),
+    ])
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const agent = await createTestAgent(ctx, SessionId('advisory'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Review.' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+    expect(adapter.requests.map(requestText)[1]?.split('\n')).toContain(
+      'Updated todo list: 0 pending, 2 in progress, 0 completed.',
+    )
+    const writes = agent.session.snapshotEvents().filter(event => event.type === 'todo/write')
+    expect(writes.map(event => event.data.todos)).toEqual([plan, done])
+  })
+
+  it('checks only the current open list and accepts revisions, clearing, and a fresh baseline', async () => {
+    const ctx = await loopHarness(undefined, true)
+    const first = ['A', 'B', 'C'].map(content => ({ content, status: 'completed' }))
+    const open = [...first, { content: 'D', status: 'in_progress' }, { content: 'E', status: 'pending' }]
+    const revised = ['D', 'C', 'B', 'A (revised)'].map(content => ({ content, status: 'completed' }))
+    const lists = [open, [...revised, { content: 'E', status: 'in_progress' }], [], first]
+    const adapter = new MockAdapter([
+      ...lists.map((todos, i) => toolCallResponse(`write-${String(i)}`, 'todo_write', { todos })),
+      textResponse('Done.'),
+    ])
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const agent = await createTestAgent(ctx, SessionId('revisions'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Revise.' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+    const writes = agent.session.snapshotEvents().filter(event => event.type === 'todo/write')
+    expect(writes.map(event => event.data.todos)).toEqual(lists)
+  })
+
+  it('prompts for independent updates when parallel tasks finish out of order', async () => {
+    const ctx = await loopHarness({ enabled: true, intervalSteps: 4, maxReminderChars: 2048 }, true)
+    const plan = [
+      { content: 'Review API', status: 'in_progress' },
+      { content: 'Review storage', status: 'in_progress' },
+      { content: 'Write report', status: 'pending' },
+    ]
+    const work = (phase: string) => Array.from({ length: 4 }, (_, i) =>
+      toolCallResponse(`${phase}-${String(i)}`, 'probe', {}))
+    const adapter = new MockAdapter([
+      toolCallResponse('plan', 'todo_write', { todos: plan }),
+      ...work('review'),
+      toolCallResponse('storage-done', 'todo_write', { todos: [
+        plan[0], { content: 'Review storage', status: 'completed' }, plan[2],
+      ] }),
+      toolCallResponse('api', 'probe', {}),
+      toolCallResponse('api-done', 'todo_write', { todos: [
+        { content: 'Review API', status: 'completed' },
+        { content: 'Review storage', status: 'completed' },
+        { content: 'Write report', status: 'in_progress' },
+      ] }),
+      toolCallResponse('report', 'probe', {}),
+      toolCallResponse('finish', 'todo_write', { todos: plan.map(item => ({ ...item, status: 'completed' })) }),
+      ...work('post-check'),
+      textResponse('Done.'),
+    ])
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const agent = await createTestAgent(ctx, SessionId('progress'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Review the API and storage. Write a report.' }], source: { kind: 'user' },
+    }))
+    await waitForIdle(ctx, agent)
+
+    const requests = adapter.requests.map(requestText)
+    expect(requests[1]).toContain('Updated todo list: 1 pending, 2 in progress, 0 completed. ' + PROGRESS_GUIDANCE)
+    expect(requests[4]).not.toContain('Current todo list:')
+    expect(requests[5]).toContain(reminderText(
+      '1. [in_progress] "Review API"', '2. [in_progress] "Review storage"', '3. [pending] "Write report"',
+    ))
+    expect(requests[6]).toContain('Updated todo list: 1 pending, 1 in progress, 1 completed. ' + PROGRESS_GUIDANCE)
+    expect(requests[8]?.split('\n')).toContain('Updated todo list: 0 pending, 1 in progress, 2 completed.')
+    expect(requests[10]?.split('\n')).toContain('Updated todo list: 0 pending, 0 in progress, 3 completed.')
+    expect(reminders(agent)).toHaveLength(1)
+    const writes = agent.session.snapshotEvents().filter(event => event.type === 'todo/write')
+    expect(writes.map(event => event.data.todos.map(todo => todo.status))).toEqual([
+      ['in_progress', 'in_progress', 'pending'],
+      ['in_progress', 'completed', 'pending'],
+      ['completed', 'completed', 'in_progress'],
+      ['completed', 'completed', 'completed'],
+    ])
   })
 
   it('injects the current list after the configured number of assistant messages', async () => {

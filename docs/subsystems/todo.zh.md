@@ -31,6 +31,6 @@ interface TodoItem {
 
 该包通过声明合并把 `todo/write: { todos: TodoItem[] }` 加入 `SessionEventMap`。此事件仅写入日志，并携带完整替换列表；生成的[持久化目录](../persistence-catalog.zh.md#todowrite--log-only)会记录其声明位置。
 
-## 建议性更新提醒
+## 报告进度
 
-当在 `@deepseek-ai/dsh-tool-todo` 上将 `reminder.enabled` 设为 `true` 时（默认关闭，包括在 `dsh-base` 中），包会注册一个仅限宿主的 `todoReminder` 会话投影，而不是读取面向客户端的 `todos` 投影。当最新列表尚未完成且在之后经过 `reminder.intervalSteps` 条 assistant 消息后仍未更新时，下一个获准的模型步骤会收到一条带来源的快照，其中包含维护指引与围绕第一个未完成条目截取的有界列表片段。之后的 Todo 写入或已交付提醒会重新开始计数；只包含已完成项或空列表会停用提醒，并要求 agent 作用域下 `todo_write` 可见。精确触发条件、提示词、恢复行为与限制见[包参考](../../packages/todo/tool-todo/README.zh.md)。
+`dsh-base` 和内置编程预设启用了 `oneCompletionPerWrite` 和 `reminder.enabled`。当本轮列表尚未全部完成时，若一次更新使完成数增加超过一项，工具会拒绝该次写入并保留原列表。任务仍可并行执行。仅供宿主使用的 `todoReminder` 投影独立于面向客户端的 `todos` 投影，负责跟踪未完成的任务。写入成功且还有至少两项任务未完成时，工具会提示 agent 默认按顺序处理，每完成一项就报告进度。收到 4 条 assistant 消息（`reminder.intervalSteps`）或调用其他工具 6 次（`reminder.intervalToolCalls`）后，以先达到的条件为准，下一个获准且可使用 `todo_write` 的模型步骤会收到长度受限的列表片段。每次写入或收到提醒都会将两项计数清零。列表清空或任务全部完成后停止提醒。配置、提示词与恢复行为见[包参考](../../packages/todo/tool-todo/README.zh.md)。

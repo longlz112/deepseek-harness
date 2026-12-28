@@ -6344,6 +6344,8 @@ export interface Config {
    * rejected.
    */
   allowParallelInProgress: boolean
+  /** Limit increases in the completed count of an open list to one per write. Defaults to false. */
+  oneCompletionPerWrite?: boolean
   /** Optional stale-list update reminder policy; disabled by default until opted in. */
   reminder?: ReminderConfig
 }
@@ -6354,6 +6356,8 @@ export interface ReminderConfig {
   enabled?: boolean
   /** Completed model steps (`assistant/message` events) between reminders; defaults to 64. */
   intervalSteps?: number
+  /** Other tool calls that can trigger a reminder sooner. Zero disables this trigger by default. */
+  intervalToolCalls?: number
   /** Maximum characters in one complete model-visible reminder; defaults to 16384. */
   maxReminderChars?: number
 }

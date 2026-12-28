@@ -25,6 +25,7 @@ import {
   DEFAULT_REMINDER_INTERVAL_STEPS,
   installTodoReminder,
   MIN_REMINDER_CHARS,
+  PROGRESS_GUIDANCE,
   TODO_WRITE_TOOL_NAME,
   todoItemSchema,
 } from './reminder.ts'
@@ -46,6 +47,8 @@ export interface ReminderConfig {
   enabled?: boolean
   /** Completed model steps (`assistant/message` events) between reminders; defaults to 64. */
   intervalSteps?: number
+  /** Other tool calls that can trigger a reminder sooner. Zero disables this trigger by default. */
+  intervalToolCalls?: number
   /** Maximum characters in one complete model-visible reminder; defaults to 16384. */
   maxReminderChars?: number
 }
@@ -60,6 +63,8 @@ export interface Config {
    * rejected.
    */
   allowParallelInProgress: boolean
+  /** Limit increases in the completed count of an open list to one per write. Defaults to false. */
+  oneCompletionPerWrite?: boolean
   /** Optional stale-list update reminder policy; disabled by default until opted in. */
   reminder?: ReminderConfig
 }
@@ -67,6 +72,7 @@ export interface Config {
 /** Schemastery configuration for the todo tool consumer. */
 export const Config: z<Config> = z.object({
   allowParallelInProgress: z.boolean().required(),
+  oneCompletionPerWrite: z.boolean().default(false),
   reminder: z.object({
     enabled: z.boolean().default(false),
     intervalSteps: z.number()
@@ -74,6 +80,11 @@ export const Config: z<Config> = z.object({
       .min(1)
       .max(Number.MAX_SAFE_INTEGER)
       .default(DEFAULT_REMINDER_INTERVAL_STEPS),
+    intervalToolCalls: z.number()
+      .step(1)
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(0),
     maxReminderChars: z.number()
       .step(1)
       .min(MIN_REMINDER_CHARS)
@@ -139,6 +150,17 @@ function toTodoList(raw: { content: string; status: string }[], allowParallel: b
   return todos
 }
 
+/** Compare counts so a reworded or reordered task does not count as another completion. */
+function checkCompletionCount(previous: readonly TodoItem[] | null, completed: number): void {
+  if (previous === null) return
+  const done = previous.filter(item => item.status === 'completed').length
+  if (done === previous.length || completed <= done + 1) return
+  throw new ToolArgsError([
+    'List unchanged. Mark at most one additional task `completed` per call. Resend the full list '
+    + 'with one finished task checked off, then report any other completions individually.',
+  ])
+}
+
 /** Wire payload schema of the `todos` projection (whole list or pre-first-write null). */
 const todosProjectionSchema: ZodType<TodoItem[] | null> = zod.union([
   zod.array(todoItemSchema),
@@ -154,11 +176,12 @@ const todosProjectionSchema: ZodType<TodoItem[] | null> = zod.union([
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
   const allowParallel = config.allowParallelInProgress
+  const reminder = config.reminder as Required<ReminderConfig>
   // Standing-plan fold: latest whole todo/write list, cleared by the next
   // turn/start (turn/end keeps the finished checklist visible); null before the
   // first write or after a later turn begins; every other event returns the
   // same state reference.
-  await ctx.sessionProjections.register<'todos', TodoItem[] | null>({
+  const currentList = await ctx.sessionProjections.register<'todos', TodoItem[] | null>({
     key: 'todos',
     stateSchema: todosProjectionSchema,
     init: () => null,
@@ -223,10 +246,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           },
         },
       },
-      render: (_args, value) => [{
-        type: 'text',
-        text: `Updated todo list: ${value.counts.pending} pending, ${value.counts.inProgress} in progress, ${value.counts.completed} completed.`,
-      }],
+      render: (_args, { counts }) => {
+        const { pending, inProgress, completed } = counts
+        let text = `Updated todo list: ${pending} pending, ${inProgress} in progress, ${completed} completed.`
+        if (config.oneCompletionPerWrite && pending + inProgress > 1) text += ` ${PROGRESS_GUIDANCE}`
+        return [{ type: 'text', text }]
+      },
     },
     execute(args, exec) {
       const todos = toTodoList(args.todos, allowParallel)
@@ -235,21 +260,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         // session) has nowhere to write it. Reject rather than silently no-op.
         throw new ToolContextUnavailableError('todo_write requires an owning agent session')
       }
-      exec.agent.session.append('todo/write', { todos })
       const count = (status: TodoItem['status']): number => todos.filter(t => t.status === status).length
+      const completed = count('completed')
+      if (config.oneCompletionPerWrite && completed > 1) {
+        checkCompletionCount(currentList.stateOf(exec.agent.session), completed)
+      }
+      exec.agent.session.append('todo/write', { todos })
       return Promise.resolve({
         todos: todos.map(todo => ({ content: todo.content, status: todo.status })),
         counts: {
           pending: count('pending'),
           inProgress: count('in_progress'),
-          completed: count('completed'),
+          completed,
         },
       })
     },
     presentCall: args => ({ card: 'generic', title: 'Update todo list', kind: 'other', rawInput: args.todos }),
   }))
 
-  const reminder = config.reminder as Required<ReminderConfig>
   if (reminder.enabled) {
     await installTodoReminder(ctx, reminder)
   }

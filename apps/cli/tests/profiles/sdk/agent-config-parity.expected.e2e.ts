@@ -9,14 +9,14 @@ import { expect, it, type TestContext } from 'vitest'
 import { configDumper, leaves, PRESET, type Row } from './fixtures/config-rows.ts'
 import { assertParity, compareEntries, type ParityDifference } from './parity.ts'
 
-function standardPreset(rows: readonly Row[]): Row & { config: { plugins: Row[] } } {
-  const preset = rows.find(row => row.name === PRESET && (row.config as { id?: string } | undefined)?.id === 'standard')
-  if (preset === undefined) throw new Error('Desktop profile has no standard agent preset')
+function desktopPreset(rows: readonly Row[], id: string): Row & { config: { plugins: Row[] } } {
+  const preset = rows.find(row => row.name === PRESET && (row.config as { id?: string } | undefined)?.id === id)
+  if (preset === undefined) throw new Error(`Desktop profile has no ${id} agent preset`)
   return preset as Row & { config: { plugins: Row[] } }
 }
 
 function presetRows(rows: readonly Row[]): Map<string, unknown> {
-  return leaves(standardPreset(rows).config.plugins)
+  return leaves(desktopPreset(rows, 'standard').config.plugins)
 }
 
 /**
@@ -73,6 +73,22 @@ it('compares the SDK rows with the Desktop standard composition', async (test) =
   assertParity(['config'], await differences())
 })
 
+it('reminds the agent to update open tasks in every shipped coding preset', async (test) => {
+  const dump = await configDumper(test)
+  const web = await dump('web')
+  const policy = {
+    disabled: false,
+    config: {
+      oneCompletionPerWrite: true,
+      reminder: { enabled: true, intervalSteps: 4, intervalToolCalls: 6, maxReminderChars: 2048 },
+    },
+  }
+  for (const id of ['standard', 'cordis', 'ptc']) {
+    expect(leaves(desktopPreset(web, id).config.plugins).get('tool-todo'), id).toMatchObject(policy)
+  }
+  expect(leaves(await dump('headless')).get('tool-todo')).toMatchObject(policy)
+})
+
 it('detects a one-sided agent row change', async (test) => {
   const differences = await fixture(test)
   const changed = await differences([{ id: 'tool-todo', config: { allowParallelInProgress: false } }])
@@ -82,7 +98,7 @@ it('detects a one-sided agent row change', async (test) => {
 it('reads the members of a disabled preset group as disabled', async (test) => {
   const differences = await fixture(test)
   const changed = await differences([], (rows) => {
-    const preset = structuredClone(standardPreset(rows))
+    const preset = structuredClone(desktopPreset(rows, 'standard'))
     const planning = preset.config.plugins.find(row => row.id === 'planning')
     if (planning === undefined) throw new Error('Desktop standard preset has no planning group')
     planning.disabled = true

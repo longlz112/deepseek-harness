@@ -19,15 +19,17 @@ export const DEFAULT_MAX_REMINDER_CHARS = 16 * 1024
 
 const REMINDER_SOURCE_NAME = 'todo-reminder'
 
+/** Progress instructions shared by multi-task results and stale-list reminders. */
+export const PROGRESS_GUIDANCE =
+  'Work through the list in order by default. Batch reads within a task. Use `' + TODO_WRITE_TOOL_NAME
+  + '` with the full list as each task finishes, before starting the next. Mark at most one additional '
+  + 'task `completed` per call. For parallel tasks, mark each `in_progress` and report results as '
+  + 'they arrive. Keep later tasks `pending`.'
+
 const REMINDER_GUIDANCE =
-  'An open task list has remained unchanged while the work continued. Reconcile it with actual '
-  + 'progress before proceeding when the list is still useful. Invoke `'
-  + TODO_WRITE_TOOL_NAME
-  + '` with `todos` set '
-  + 'to the entire replacement array: move finished work to `completed` as soon as it finishes, '
-  + 'mark work currently underway `in_progress`, and leave later work `pending`. Rebuild the array '
-  + 'when its items no longer match the task. If tracking adds no value, clear the recorded list '
-  + 'with `todos: []`. Keep this maintenance note out of the response to the user.'
+  'An open task list has remained unchanged. Check it against the current request. ' + PROGRESS_GUIDANCE
+  + ' If unchanged, keep working without rewriting. Revise obsolete tasks or clear the list '
+  + 'with `todos: []`. Do not mention this reminder.'
 
 const REMINDER_PREFIX = [
   '<system-reminder>',
@@ -55,11 +57,13 @@ export const todoItemSchema = zod.object({
 const todoReminderStateSchema = zod.object({
   unfinishedTodos: zod.array(todoItemSchema).nullable(),
   assistantMessagesSinceAnchor: zod.number(),
+  toolCallsSinceAnchor: zod.number(),
 })
 
 /** Resolved reminder configuration consumed when reminders are enabled. */
 export interface ResolvedReminderConfig {
   intervalSteps: number
+  intervalToolCalls: number
   maxReminderChars: number
 }
 
@@ -109,31 +113,31 @@ export async function installTodoReminder(
   ctx: Context,
   config: ResolvedReminderConfig,
 ): Promise<void> {
-  const { intervalSteps: interval, maxReminderChars } = config
+  const { intervalSteps, intervalToolCalls, maxReminderChars } = config
 
   const projectionReady = ctx.sessionProjections.register({
     key: 'todoReminder',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: todoReminderStateSchema,
     init: () => ({
       unfinishedTodos: null,
       assistantMessagesSinceAnchor: 0,
+      toolCallsSinceAnchor: 0,
     }),
     apply: (state, event) => {
       if (event.type === 'todo/write') {
         const todos = event.data.todos
         const unfinishedTodos = todos.some(todo => todo.status !== 'completed') ? todos : null
-        return {
-          unfinishedTodos,
-          assistantMessagesSinceAnchor: 0,
-        }
+        return { unfinishedTodos, assistantMessagesSinceAnchor: 0, toolCallsSinceAnchor: 0 }
       }
+      if (state.unfinishedTodos === null) return state
       if (event.type === 'user/message' && event.data.source.kind === REMINDER_SOURCE_NAME) {
-        return state.assistantMessagesSinceAnchor === 0
-          ? state
-          : { ...state, assistantMessagesSinceAnchor: 0 }
+        return { ...state, assistantMessagesSinceAnchor: 0, toolCallsSinceAnchor: 0 }
       }
-      if (event.type === 'assistant/message' && state.unfinishedTodos !== null) {
+      if (event.type === 'tool/call' && event.data.name !== TODO_WRITE_TOOL_NAME) {
+        return { ...state, toolCallsSinceAnchor: state.toolCallsSinceAnchor + 1 }
+      }
+      if (event.type === 'assistant/message') {
         return {
           ...state,
           assistantMessagesSinceAnchor: state.assistantMessagesSinceAnchor + 1,
@@ -157,7 +161,8 @@ export async function installTodoReminder(
 
     const schedule = projectionHandle.stateOf(agent.session)
     const todos = schedule.unfinishedTodos
-    if (todos === null || schedule.assistantMessagesSinceAnchor < interval) return decision
+    const callsDue = intervalToolCalls > 0 && schedule.toolCallsSinceAnchor >= intervalToolCalls
+    if (todos === null || (!callsDue && schedule.assistantMessagesSinceAnchor < intervalSteps)) return decision
 
     const text = renderReminder(todos, maxReminderChars)
     return {

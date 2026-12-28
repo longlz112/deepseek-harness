@@ -108,6 +108,12 @@
             name: '@deepseek-ai/dsh-tool-todo'
             config:
               allowParallelInProgress: true
+              oneCompletionPerWrite: true
+              reminder:
+                enabled: true
+                intervalSteps: 4
+                intervalToolCalls: 6
+                maxReminderChars: 2048
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:

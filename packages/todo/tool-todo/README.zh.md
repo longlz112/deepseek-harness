@@ -1,5 +1,5 @@
 ---
-description: "面向 DeepSeek Harness 会话日志的模型侧 todo_write 工具：整表替换、单一会话归属、todos 投影以及默认关闭的过时列表更新提醒，供选择、配置或排查该工具的用户与维护者阅读。"
+description: "面向 DeepSeek Harness 会话日志的模型侧 todo_write 工具：整表替换、单一会话归属、todos 投影以及可配置的进度提醒，供选择、配置或排查该工具的用户与维护者阅读。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`dsh-tool-todo` 为 agent（智能体）提供一份可用于规划的结构化任务列表：把多步工作拆成具体任务、标记正在进行的工作、完成后逐项勾掉。列表跨轮次、跨重新打开的会话持续存在，agent 与 UI 始终看到最新计划。一个开关控制是否允许多个任务同时 `in_progress`，可选的 `reminder` 策略（默认关闭）则在列表未更新且经历指定条数 assistant 步骤后，注入围绕第一个未完成条目截取的有界列表片段。每次更新整体替换列表，只有拥有该列表的 agent 会话才能修改。
+`dsh-tool-todo` 让 agent（智能体）把多步工作拆成任务、标明正在处理的任务，并在完成后逐项勾选。只有创建列表的 agent 会话可以替换整份列表。会话日志跨轮次和重启保留列表，界面展示当前轮次的计划。内置编程预设会提示 agent 每完成一项就更新进度，并在列表长时间未更新时提醒它核对未完成的任务。
 
 ## 目录
 
@@ -25,7 +25,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-当你希望 agent 在工作时维护一份可见的任务列表时使用本包：规划多步工作、展示当前进行中的任务、记录完成情况。挂载它并设置并行开关是唯一的必填配置步骤；当长时间运行的 agent 需要周期性校准提示时，可将 `reminder.enabled` 设为 `true`。
+挂载工具时需要设置 `allowParallelInProgress`。使用 `oneCompletionPerWrite` 要求逐项报告完成情况，使用 `reminder` 在列表长时间未更新时提醒 agent。
 
 ### 何时选择
 
@@ -35,30 +35,36 @@ kind: "package-reference"
 
 `allowParallelInProgress` 是必填项、没有默认值：省略它的组合会在加载时失败，非布尔值也会被拒绝。可能并发运行工作的 agent（subagent 或后台命令）设为 `true`，需要单活跃项纪律的设为 `false`。
 
-`reminder` 为可选配置且默认关闭（`enabled: false`），因此 `dsh-base` 等组合在未显式启用前均保持关闭。当 `reminder.enabled` 为 `true` 时，`intervalSteps` 表示最新 Todo 写入或已交付提醒之后需要完成多少条 `assistant/message` 记录再注入提示（默认 `64`），`maxReminderChars` 按 JavaScript 字符串长度限制完整模型可见提醒（默认 `16384`）。Loader 会拒绝非整数或小于一的间隔，也会拒绝无法保留固定指引与截断提示的过小字符上限。
+下例是 `dsh-base` 和 `standard`、`cordis`、`ptc` 预设采用的配置。自定义组合省略可选设置时使用表中的插件默认值。两个间隔都必须是整数。`intervalSteps` 必须为正数，`intervalToolCalls` 可以为零或正数。`maxReminderChars` 按 JavaScript 字符串长度限制整条提醒。若字符上限太小，无法保留固定指引和截断提示，Loader 会拒绝该配置。
 
 ```yaml
 - name: '@deepseek-ai/dsh-tool-todo'
   config:
     allowParallelInProgress: true
+    oneCompletionPerWrite: true
     reminder:
-      enabled: false
-      intervalSteps: 64
-      maxReminderChars: 16384
+      enabled: true
+      intervalSteps: 4
+      intervalToolCalls: 6
+      maxReminderChars: 2048
 ```
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | `allowParallelInProgress` | 必填 | 是否允许多个 todo 同时处于 `in_progress`；同时选择模型描述中的活跃状态条款 |
+| `oneCompletionPerWrite` | `false` | 更新未完成的列表时，每次调用最多将完成数增加一项 |
 | `reminder.enabled` | `false` | 是否在获准模型步骤中注入过时列表更新提醒 |
 | `reminder.intervalSteps` | `64` | Todo 写入或已交付提醒与下一次提醒之间的 assistant 消息数 |
+| `reminder.intervalToolCalls` | `0` | 自上次写入或收到提醒后，触发下一次提醒所需的其他工具调用次数，不计 `todo_write`。设为零可关闭此触发条件 |
 | `reminder.maxReminderChars` | `16384` | 一条完整模型可见提醒的字符上限 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-tool-todo)是每个受支持字段的穷尽式真源。
 
 ### 每次调用做什么
 
-agent 每次更新都发送完整列表；新列表替换旧列表，因此没有部分更新或逐项编辑。每个条目是一句简短的任务描述，外加 `pending`、`in_progress` 或 `completed` 状态。成功的更新会返回新的计数——`Updated todo list: <pending> pending, <inProgress> in progress, <completed> completed.`——UI 随即展示新计划。任务描述为空或重复、条目带有描述与状态之外的字段、或（禁用并行时）多个任务被标记为进行中，这些情况下更新都会明确失败。
+每次调用都会替换整个列表。每个条目包含简短的任务描述和 `pending`、`in_progress` 或 `completed` 状态。任务描述为空或重复、条目包含未声明的字段，或禁用并行后仍有多个任务被标记为进行中时，工具会拒绝更新。
+
+启用 `oneCompletionPerWrite` 时，更新当前轮次尚未完成的列表，每次最多将完成数增加一项。如果完成数跳增，工具会保留原列表，要求 agent 重新提交完整列表，一次只增加一个完成项。任务可以并行执行，完成顺序不受限制。调整顺序或改名不改变完成数。每轮首次写入、清空列表后重新建表或上一份列表全部完成后新建列表时，工具以新列表的完成数为起点。
 
 ### 单一所有者
 
@@ -66,11 +72,11 @@ agent 每次更新都发送完整列表；新列表替换旧列表，因此没�
 
 ### 建议性提醒的触发与重置规则
 
-当 `reminder.enabled` 为 `true` 时，只有在最新 `todo/write` 至少包含一个 `pending` 或 `in_progress` 条目、其后至少存在 `reminder.intervalSteps` 条 `assistant/message` 记录、且当前 agent 的工具视图仍暴露 `todo_write` 时，提醒才会到期。插件会在下游 `agent/pre-step` listener 接受该步骤后评估这些条件；拒绝或取消不会加入任何内容。
+启用 `reminder.enabled` 后，若列表中还有 `pending` 或 `in_progress` 条目，收到 `reminder.intervalSteps` 条 assistant 消息或调用其他工具 `reminder.intervalToolCalls` 次即可触发提醒，以先达到的已启用阈值为准。同一批并行调用中的每次调用单独计数。插件会在下一个通过下游 `agent/pre-step` 监听器检查的步骤发送提醒，前提是该步骤未被取消，且 agent 仍可使用 `todo_write`。
 
-每次 `todo/write` 都会重置计数。只包含 `completed` 条目的替换列表或空替换列表也会停用提醒，直到后来写入未完成列表。已交付的提醒会再次重置计数，因此未变化的列表只有经过完整间隔后才能再次产生提醒。
+每次 `todo/write` 和每次送达提醒都会将两项计数清零。列表清空或全部完成后停止提醒，直到 agent 再次写入含未完成任务的列表。
 
-会话日志是调度权威。启用提醒时，插件会在 `ctx.sessionProjections` 上注册一个仅限宿主的 `todoReminder` 单元，用来折叠 `todo/write`、自身 `todo-reminder` 快照消息和 `assistant/message` 记录，而不暴露 wire 视图。因此，重新打开的 Session、经过压缩的对话以及从检查点恢复的 Session 都能保留当前由写入方记录的列表与提醒节奏，不会形成第二份权威 Todo 副本，也不新增会话事件。面向客户端的 `todos` 投影会在下一次 `turn/start` 时清空，提醒刻意不读取该投影，因为写入方记录的未完成列表在后续轮次仍可能需要校准。
+会话日志是调度权威。启用提醒时，插件会在 `ctx.sessionProjections` 上注册一个仅限宿主的 `todoReminder` 单元，用来折叠 `todo/write`、自身 `todo-reminder` 快照消息、`assistant/message` 和 `tool/call` 记录，而不暴露 wire 视图。因此，重新打开的 Session、经过压缩的对话以及从检查点恢复的 Session 都能保留当前由写入方记录的列表与提醒节奏，不会形成第二份权威 Todo 副本，也不新增会话事件。面向客户端的 `todos` 投影会在下一次 `turn/start` 时清空，提醒刻意不读取该投影，因为写入方记录的未完成列表在后续轮次仍可能需要校准。
 
 -----
 
@@ -88,7 +94,7 @@ agent 每次更新都发送完整列表；新列表替换旧列表，因此没�
 
 - **整表替换、日志承载状态。** 模型重新发送整个列表；`todo/write` 快照存放在事件溯源的会话日志上，持久性、回放与恢复重建都来自日志而非服务。
 - **单一所有者。** 列表属于调用 agent 会话；不存在共享或 swarm 作用域，非 agent 调用方会被拒绝。
-- **部署策略，而非编码规则。** `allowParallelInProgress` 是必填组合选择，因为工具无法观测运行时并发；`reminder` 是保留在所属包内的可选策略。
+- **部署设置。** `allowParallelInProgress` 控制能否有多项任务同时进行。`oneCompletionPerWrite` 限制每次更新增加的完成数。`reminder` 控制 agent 何时收到尚未完成的任务列表。
 - **校验确保日志快照如实反映输入。** schema 层拒绝未知键、`execute` 层拒绝空或重复 content，使持久快照与模型自认为写入的内容一致。
 
 ### 源码地图
@@ -106,7 +112,7 @@ agent 每次更新都发送完整列表；新列表替换旧列表，因此没�
 
 ### 会话投影
 
-当组合挂载 `ctx.sessionProjections`（[`@deepseek-ai/dsh-session-projection`](../../session/session-projection/README.zh.md)）时，本包在注入的子插件中注册 `todos` 单元：投影即有效计划——最新的整份 `todo/write` 列表，首次写入前为 `null`，下一轮次开始时清空，而 `turn/end` 保留刚完成的清单。该键在此处合并进 `SessionProjectionMap`；载体通过历史尾页与 `session/projection` 推送帧提供该值。当 `reminder.enabled` 为 `true` 时，[src/reminder.ts](src/reminder.ts) 还会注册仅限宿主的 `todoReminder` 单元（无 wire 视图），用于追踪自上次写入或提醒以来的未完成 Todo 条目与 assistant 消息。
+当组合挂载 `ctx.sessionProjections`（[`@deepseek-ai/dsh-session-projection`](../../session/session-projection/README.zh.md)）时，本包在注入的子插件中注册 `todos` 单元：投影即有效计划——最新的整份 `todo/write` 列表，首次写入前为 `null`，下一轮次开始时清空，而 `turn/end` 保留刚完成的清单。该键在此处合并进 `SessionProjectionMap`；载体通过历史尾页与 `session/projection` 推送帧提供该值。当 `reminder.enabled` 为 `true` 时，[src/reminder.ts](src/reminder.ts) 还会注册仅限宿主的 `todoReminder` 单元（无 wire 视图），用于追踪未完成的 Todo 条目，并统计自上次写入或收到提醒以来的 assistant 消息数和其他工具调用次数。
 
 ### 调用机制
 
@@ -149,11 +155,17 @@ agent 每次更新都发送完整列表；新列表替换旧列表，因此没�
 
 #### 模型看到什么
 
-每次 assistant 工具调用都会在参数中保留整个替换列表。成功时原样返回 `Updated todo list: <pending> pending, <inProgress> in progress, <completed> completed.`。稳定失败文本为 `Error: invalid arguments: todos[<i>].content must be a non-empty string`、`Error: invalid arguments: todos[<i>].content duplicates "<content>"`，以及——仅在部署设置 `allowParallelInProgress: false` 时——`Error: invalid arguments: at most one task may be in_progress (got <n>)`，均为 `ToolArgsError` `INVALID_ARGS`；另有 `ToolContextUnavailableError` `TOOL_CONTEXT_UNAVAILABLE` 的 `Error: todo_write requires an owning agent session`。完整的 `todo/write` 会话事件是 UI 与回放状态，而非第二条模型消息。
+每次 assistant 工具调用都会在参数中保留整个替换列表。成功时，返回文本以 `Updated todo list: <pending> pending, <inProgress> in progress, <completed> completed.` 开头。如果启用了 `oneCompletionPerWrite` 且至少两项任务尚未完成，工具会在其后追加“Work through the list in order by default. Batch reads within a task. Use `todo_write` with the full list as each task finishes, before starting the next. Mark at most one additional task `completed` per call. For parallel tasks, mark each `in_progress` and report results as they arrive. Keep later tasks `pending`.”这段指引。稳定失败文本为 `Error: invalid arguments: todos[<i>].content must be a non-empty string`、`Error: invalid arguments: todos[<i>].content duplicates "<content>"`，以及——仅在部署设置 `allowParallelInProgress: false` 时——`Error: invalid arguments: at most one task may be in_progress (got <n>)`，均为 `ToolArgsError` `INVALID_ARGS`；另有 `ToolContextUnavailableError` `TOOL_CONTEXT_UNAVAILABLE` 的 `Error: todo_write requires an owning agent session`。完整的 `todo/write` 会话事件是 UI 与回放状态，而非第二条模型消息。
+
+##### 超出单次更新的完成数限制（`ToolArgsError`，`INVALID_ARGS`）
+
+```markdown
+Error: invalid arguments: List unchanged. Mark at most one additional task `completed` per call. Resend the full list with one finished task checked off, then report any other completions individually.
+```
 
 #### Token 影响
 
-token 用量随模型每次提交的完整列表增长，这些调用参数会保留到压缩（compaction）。结果本身很小且形状固定。
+token 用量随模型每次提交的完整列表增长，这些调用参数会保留到压缩（compaction）。结果包含各状态的任务数，并在满足条件时追加固定的进度指引。
 
 #### KV Cache 影响
 
@@ -169,7 +181,7 @@ token 用量随模型每次提交的完整列表增长，这些调用参数会�
 
 ```markdown
 <system-reminder>
-An open task list has remained unchanged while the work continued. Reconcile it with actual progress before proceeding when the list is still useful. Invoke `todo_write` with `todos` set to the entire replacement array: move finished work to `completed` as soon as it finishes, mark work currently underway `in_progress`, and leave later work `pending`. Rebuild the array when its items no longer match the task. If tracking adds no value, clear the recorded list with `todos: []`. Keep this maintenance note out of the response to the user.
+An open task list has remained unchanged. Check it against the current request. Work through the list in order by default. Batch reads within a task. Use `todo_write` with the full list as each task finishes, before starting the next. Mark at most one additional task `completed` per call. For parallel tasks, mark each `in_progress` and report results as they arrive. Keep later tasks `pending`. If unchanged, keep working without rewriting. Revise obsolete tasks or clear the list with `todos: []`. Do not mention this reminder.
 
 Current todo list:
 <items>
@@ -178,7 +190,7 @@ Current todo list:
 
 #### Token 影响
 
-当 `reminder.enabled` 为 `false`（默认）或提醒未到期时为零 token。启用并到期时，每次已交付提醒都会把固定指引和围绕第一个未完成条目截取的有界列表片段加入保留历史，直到压缩遮蔽它；`reminder.intervalSteps` 限制频率，`reminder.maxReminderChars` 限制每条模型可见提醒。
+提醒快照在到期前不消耗 token。每次提醒都会将指引和长度受限的列表片段加入历史，保留至压缩。两个间隔共同控制提醒频率，`reminder.maxReminderChars` 限制每条快照的长度。
 
 #### KV Cache 影响
 
@@ -193,7 +205,7 @@ Current todo list:
 - **仅单一所有者作用域**——列表属于唯一调用 agent 会话；subagent、共享与 swarm 作用域是有意设置的限制，非 agent 调用方会被拒绝。
 - **条目形状刻意保持最小**——`content` 加三态 `status`；整表替换不需要稳定 id、优先级或 active-form 字段。
 - **整表替换是唯一操作**——没有部分更新、没有回读工具、没有逐项编辑；模型每次调用都必须重新发送完整列表。
-- **提醒仅提供建议且默认关闭**——默认 `reminder.enabled: false`；启用后，仅在写入未完成 `todo/write` 并经过 `intervalSteps` 条 assistant 消息后给出建议，不会主动触发首次建表、阻止最终回答，也不会据此判定任务已完成，并且可能省略活跃交界以外的条目。
+- **提醒仅提供建议。** 提醒不会强制 agent 创建列表、验证工作是否完成、更改任务状态或阻止最终回答。提醒被截断时，片段以外的任务可能不会显示。
 
 <a id="dev-note"></a>
 ### 开发备注

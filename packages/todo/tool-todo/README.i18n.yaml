@@ -4,40 +4,40 @@
 #   pnpm run verify-translation-pairing --write packages/todo/tool-todo/README.md
 /:
   en: 777af763f89268c7
-  zh: 129caed87d677f5e
+  zh: 01476a81c8598c16
 /deepseek-ai-dsh-tool-todo:
   en: 06114b7b88112609
   zh: a53c75adeeecf917
 /deepseek-ai-dsh-tool-todo/summary:
-  en: c369b6d092b714c6
-  zh: d5e7e8159ffc635d
+  en: 43dcf678251cf7b3
+  zh: 21d707a6a5bdd11c
 /deepseek-ai-dsh-tool-todo/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-tool-todo/use-this-package:
-  en: 08f697fcc04e696f
-  zh: 11494eafd00a8f9b
+  en: f62abd480b8de3f1
+  zh: 5a6608bc6569bff8
 /deepseek-ai-dsh-tool-todo/use-this-package/when-to-choose-it:
   en: c964ee10289fcd21
   zh: 4c1e68220906eb06
 /deepseek-ai-dsh-tool-todo/use-this-package/minimal-configuration:
-  en: db11d37851103b89
-  zh: 5fbd38a808cca8bc
+  en: 4db6506bee80bd5b
+  zh: 82fe6a93f2d77005
 /deepseek-ai-dsh-tool-todo/use-this-package/what-each-call-does:
-  en: 415a6775984f539d
-  zh: 04e6f16e7c81b8ba
+  en: 5aa68353b8d4a544
+  zh: c3e1a0592f4baca6
 /deepseek-ai-dsh-tool-todo/use-this-package/single-owner:
   en: 801812cfe868b4e4
   zh: f20f44ca9c49e3e9
 /deepseek-ai-dsh-tool-todo/use-this-package/advisory-reminder-trigger-and-reset-rules:
-  en: 813ce6bc0811f79f
-  zh: 12f122480d16b30a
+  en: 5292f844d20abdee
+  zh: 554816c3a1b3eb76
 /deepseek-ai-dsh-tool-todo/understand-the-implementation:
   en: 8d94a7381bca3fa9
   zh: f4bd2866fff6fa8d
 /deepseek-ai-dsh-tool-todo/understand-the-implementation/design-philosophy:
-  en: ab701932c0bb15ed
-  zh: 1c8b8e9246aed661
+  en: d6447210cac3198c
+  zh: ec5d675de8ab4641
 /deepseek-ai-dsh-tool-todo/understand-the-implementation/source-map:
   en: d21712a15cd02bb6
   zh: 96de513c692eebe3
@@ -45,8 +45,8 @@
   en: 50432ff90c974616
   zh: 5294765f8fe8c9e3
 /deepseek-ai-dsh-tool-todo/understand-the-implementation/session-projection:
-  en: 9cdab1d4a65d133b
-  zh: 2075ecaf6d9d642c
+  en: 12870b01635ced6e
+  zh: 0c38bbd3a74008eb
 /deepseek-ai-dsh-tool-todo/understand-the-implementation/call-mechanics:
   en: 198cfe2f8e6d9df8
   zh: ce839fc23703465d
@@ -72,11 +72,14 @@
   en: 9717b983b6a857e3
   zh: 611a2dadf7c0c706
 /deepseek-ai-dsh-tool-todo/model-experience/tool-call-history-and-result/what-the-model-sees:
-  en: 98dbd1d31d6179af
-  zh: cd899d7c4ab9f2be
+  en: c81b390d43cc7715
+  zh: 30b19f66c7007555
+/deepseek-ai-dsh-tool-todo/model-experience/tool-call-history-and-result/what-the-model-sees/completion-limit-error-toolargserror-invalid-args:
+  en: 46b2af1e6bb5ee29
+  zh: 3d9c78b10919bf86
 /deepseek-ai-dsh-tool-todo/model-experience/tool-call-history-and-result/token-effect:
-  en: 7763a0e875faf53d
-  zh: fe33c3973215dc53
+  en: e94e0c83b6f56a3b
+  zh: 1ba52b7018f76750
 /deepseek-ai-dsh-tool-todo/model-experience/tool-call-history-and-result/kv-cache-effect:
   en: f5d5f97a153f7c70
   zh: a5411047e008a0c1
@@ -90,14 +93,14 @@
   en: 40f35e41e9098d86
   zh: 5287a28eb3f564fd
 /deepseek-ai-dsh-tool-todo/model-experience/stale-list-reminder-snapshot/token-effect:
-  en: 8c192e09828659e9
-  zh: 91a0b3ddc212057c
+  en: 47de51cdf1b7b8a1
+  zh: a4dc33cfd38de9ba
 /deepseek-ai-dsh-tool-todo/model-experience/stale-list-reminder-snapshot/kv-cache-effect:
   en: f25da9474b46eac0
   zh: d5bad8a5aae35a6e
 /deepseek-ai-dsh-tool-todo/known-limitations-and-deferred-work:
-  en: d553bef76bc0fc38
-  zh: cb95d89571ad8cf5
+  en: 51e3d77f70bac82d
+  zh: 66a160812531494c
 /deepseek-ai-dsh-tool-todo/known-limitations-and-deferred-work/dev-note:
   en: b840d295e99be047
   zh: 8e6c7d13d7df6001
